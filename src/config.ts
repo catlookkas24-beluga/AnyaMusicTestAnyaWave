@@ -39,6 +39,7 @@ export const SOURCES = {
   amsearch: 'Apple Music',
   dzsearch: 'Deezer',
   tidalsearch: 'Tidal',
+  radiosearch: 'Radio stations',
 } as const;
 export type SourcePrefix = keyof typeof SOURCES;
 

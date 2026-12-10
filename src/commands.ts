@@ -1,5 +1,6 @@
 import {
   ActionRowBuilder,
+  AutocompleteInteraction,
   ButtonBuilder,
   ButtonInteraction,
   ButtonStyle,
@@ -9,12 +10,14 @@ import {
   GuildMember,
   MessageFlags,
   SlashCommandBuilder,
+  SlashCommandSubcommandBuilder,
   StringSelectMenuBuilder,
   StringSelectMenuInteraction,
 } from 'discord.js';
 import { config, SOURCES, SourcePrefix } from './config';
 import type { AnyaWaveNode, Track } from './node';
 import { GuildPlayer, LoopMode, makeEntry } from './player';
+import { buildRadioIdentifier, CODECS, countryChoices, LANGUAGES, listChoices, TAGS } from './radio';
 import { errMsg, fmtDuration, fmtTime, mdLabel, parseTime, playUrlOf, progressBar, trackLine, trackLink, truncate } from './util';
 
 const PURPLE = 0x7c3aed;
@@ -34,6 +37,17 @@ const PRESETS = [
   'flat', 'bassboost', 'bassboost_extreme', 'treble', 'vocal', 'loudness', 'clarity', 'warm',
   'telephone', 'nightcore', 'slowed', 'vaporwave', 'chipmunk', 'deep', '8d', 'karaoke',
 ];
+
+/** the filters shared by /radio play and /radio search */
+function radioFilters(s: SlashCommandSubcommandBuilder): SlashCommandSubcommandBuilder {
+  return s
+    .addStringOption((o) => o.setName('query').setDescription('Station name (the words are matched against the name)'))
+    .addStringOption((o) => o.setName('country').setDescription('Country: start typing (Thailand, ไทย, TH ...)').setAutocomplete(true))
+    .addStringOption((o) => o.setName('tag').setDescription('Genre or tag: jazz, news, pop ...').setAutocomplete(true))
+    .addStringOption((o) => o.setName('language').setDescription('Language: thai, english ...').setAutocomplete(true))
+    .addStringOption((o) => o.setName('codec').setDescription('Audio format').addChoices(...CODECS.map((c) => ({ name: c, value: c }))))
+    .addIntegerOption((o) => o.setName('min_bitrate').setDescription('Minimum bitrate in kbps').setMinValue(16).setMaxValue(320));
+}
 
 export const commandData = [
   new SlashCommandBuilder()
@@ -164,6 +178,12 @@ export const commandData = [
       .addStringOption((o) => o.setName('format').setDescription('Container')
         .addChoices({ name: 'flac', value: 'flac' }, { name: 'alac', value: 'alac' }, { name: 'wav', value: 'wav' }))
       .addBooleanOption((o) => o.setName('with_filters').setDescription('Apply the active filters'))),
+  new SlashCommandBuilder()
+    .setName('radio')
+    .setDescription('Live radio: 50,000+ stations from Radio Browser')
+    .addSubcommand((s) => radioFilters(s.setName('play').setDescription('Tune in to the most popular matching station'))
+      .addBooleanOption((o) => o.setName('queue').setDescription('Add to the end of the queue instead of playing now')))
+    .addSubcommand((s) => radioFilters(s.setName('search').setDescription('Search stations and pick one'))),
   new SlashCommandBuilder().setName('help').setDescription('What this test bot can do'),
 ];
 
@@ -186,7 +206,7 @@ function codeBlock(obj: unknown, max = 1800): string {
 /** text -> AnyaWave identifier. Links and explicit prefixes go through untouched. */
 export function toIdentifier(query: string, source: string): string {
   const q = query.trim().replace(/^<|>$/g, '');
-  if (/^https?:\/\//i.test(q) || /^spotify:/i.test(q) || /^[a-z]+search:/i.test(q)) return q;
+  if (/^https?:\/\//i.test(q) || /^spotify:/i.test(q) || /^radio:/i.test(q) || /^[a-z]+search:/i.test(q)) return q;
   return `${source}:${q}`;
 }
 
@@ -371,7 +391,11 @@ const search: Handler = async (ctx, i) => {
     await i.editReply({ embeds: [errorEmbed(res.data.message)] });
     return;
   }
-  tracks = tracks.slice(0, 10);
+  await showPicker(i, tracks.slice(0, 10));
+};
+
+/** the "pick one" menu of /search and /radio search (the interaction is already deferred) */
+async function showPicker(i: ChatInputCommandInteraction, tracks: Track[]): Promise<void> {
   if (!tracks.length) {
     await i.editReply({ embeds: [errorEmbed('No matches.')] });
     return;
@@ -389,7 +413,7 @@ const search: Handler = async (ctx, i) => {
       value: String(idx),
     })));
   await i.editReply({ content: 'Pick one:', components: [new ActionRowBuilder<StringSelectMenuBuilder>().addComponents(menu)] });
-};
+}
 
 const nowplaying: Handler = async (ctx, i) => {
   const p = i.guildId ? ctx.getPlayer(i.guildId) : undefined;
@@ -746,12 +770,107 @@ const hifiCmd: Handler = async (ctx, i) => {
   }
 };
 
+// ------------------------------------------------------------------ radio
+/** a live station never ends by itself: "play now" puts it first and skips to it. Returns the queue position (0 = started). */
+async function tuneIn(p: GuildPlayer, track: Track, userId: string, playNow: boolean): Promise<number> {
+  const entry = makeEntry(track, userId);
+  if (!playNow) return p.add([entry], 'end');
+  const pos = await p.add([entry], 'next');
+  if (pos !== 0) await p.skip();
+  return 0;
+}
+
+const radio: Handler = async (ctx, i) => {
+  const sub = i.options.getSubcommand();
+  const identifier = buildRadioIdentifier({
+    query: i.options.getString('query'),
+    country: i.options.getString('country'),
+    tag: i.options.getString('tag'),
+    language: i.options.getString('language'),
+    codec: i.options.getString('codec'),
+    minBitrate: i.options.getInteger('min_bitrate'),
+  });
+  const vc = userVoiceChannel(i);
+  if (!i.guildId || !vc) {
+    await i.reply({ embeds: [errorEmbed('Join a voice channel first.')], flags: EPHEMERAL });
+    return;
+  }
+  if (!identifier) {
+    await i.reply({ embeds: [errorEmbed('Type a station name, or choose a country, tag or language.')], flags: EPHEMERAL });
+    return;
+  }
+  if (sub === 'search') {
+    await i.deferReply({ flags: EPHEMERAL });
+    const res = await loadFor(ctx, i, identifier, 'radiosearch');
+    if (!res) return;
+    if (res.loadType === 'error') {
+      await i.editReply({ embeds: [errorEmbed(res.data.message)] });
+      return;
+    }
+    const tracks = res.loadType === 'search' ? res.data : res.loadType === 'track' ? [res.data] : [];
+    if (!tracks.length) {
+      await i.editReply({ embeds: [errorEmbed('No stations found. Try other words, or remove a filter.')] });
+      return;
+    }
+    await showPicker(i, tracks.slice(0, 25));
+    return;
+  }
+
+  if (!vc.joinable) {
+    await i.reply({ embeds: [errorEmbed('I cannot join your voice channel (missing Connect permission or it is full).')], flags: EPHEMERAL });
+    return;
+  }
+  const existing = ctx.getPlayer(i.guildId);
+  if (existing?.current && existing.voiceChannelId && existing.voiceChannelId !== vc.id) {
+    await i.reply({ embeds: [errorEmbed(`I am already playing in <#${existing.voiceChannelId}>.`)], flags: EPHEMERAL });
+    return;
+  }
+  await i.deferReply();
+  const res = await loadFor(ctx, i, identifier, 'radiosearch');
+  if (!res) return;
+  if (res.loadType === 'error') {
+    await i.editReply({ embeds: [errorEmbed(res.data.message)] });
+    return;
+  }
+  const station = res.loadType === 'search' ? res.data[0] : res.loadType === 'track' ? res.data : undefined;
+  if (!station) {
+    await i.editReply({ embeds: [errorEmbed('No stations found. Try other words, or remove a filter. `/radio search` shows a list to pick from.')] });
+    return;
+  }
+  const queueIt = i.options.getBoolean('queue') ?? false;
+  const p = ctx.ensurePlayer(i.guildId, i.channelId);
+  p.textChannelId = i.channelId;
+  try {
+    await p.join(vc.id);
+    const pos = await tuneIn(p, station, i.user.id, !queueIt);
+    const e = new EmbedBuilder().setColor(PURPLE)
+      .setTitle(pos === 0 ? '📻 Tuned in' : `📻 Added to the queue (#${pos})`)
+      .setDescription(trackLine(station));
+    if (station.info.artworkUrl) e.setThumbnail(station.info.artworkUrl);
+    e.setFooter({ text: pos === 0 ? 'Live radio • not the right station? Try /radio search' : 'A live station never ends by itself: use /skip to move on' });
+    await i.editReply({ embeds: [e] });
+  } catch (err) {
+    await i.editReply({ embeds: [errorEmbed(errMsg(err))] });
+  }
+};
+
+/** autocomplete of /radio (country, tag, language) */
+export async function handleAutocomplete(i: AutocompleteInteraction): Promise<void> {
+  const f = i.options.getFocused(true);
+  const choices = f.name === 'country' ? countryChoices(f.value)
+    : f.name === 'tag' ? listChoices(TAGS, f.value)
+    : f.name === 'language' ? listChoices(LANGUAGES, f.value)
+    : [];
+  await i.respond(choices.slice(0, 25));
+}
+
 const help: Handler = async (_ctx, i) => {
   const e = new EmbedBuilder().setColor(PURPLE).setTitle('AnyaWave test bot')
     .setDescription('A bot made to test every AnyaWave feature.')
     .addFields(
       { name: 'Play', value: '`/play` takes Spotify, Apple Music, Deezer, Tidal, YouTube and SoundCloud links (tracks, albums, playlists) or search text. `/search` lets you pick.' },
       { name: 'Search sources', value: 'SoundCloud `scsearch`, YouTube `ytsearch`, Apple Music `amsearch`, Deezer `dzsearch`, Tidal `tidalsearch`. Spotify has no text search on AnyaWave: paste a Spotify link.' },
+      { name: 'Radio', value: '`/radio play` tunes in to the most popular matching live station, `/radio search` lets you pick. Filter by country (Thai names work too), tag, language, format and bitrate. 50,000+ stations from Radio Browser, no DRM.' },
       { name: 'Queue', value: '`/queue` `/skip` `/previous` `/skipto` `/remove` `/clear` `/shuffle` `/loop` `/stop` `/leave`' },
       { name: 'Player', value: '`/nowplaying` (with buttons) `/pause` `/resume` `/seek` `/volume`' },
       { name: 'AnyaWave', value: '`/crossfade` (gapless + crossfade) `/filters` (presets, EQ, timescale, reverb, 8D, ...) `/node` (info, stats, ping, probe) `/hifi`' },
@@ -762,7 +881,7 @@ const help: Handler = async (_ctx, i) => {
 
 const handlers: Record<string, Handler> = {
   play, search, nowplaying, pause, resume, skip, previous, stop, leave, queue, seek, volume, loop, shuffle,
-  remove, skipto, clear, crossfade, filters: filtersCmd, node: nodeCmd, hifi: hifiCmd, help,
+  remove, skipto, clear, crossfade, filters: filtersCmd, node: nodeCmd, hifi: hifiCmd, radio, help,
 };
 
 export async function handleCommand(ctx: Ctx, i: ChatInputCommandInteraction): Promise<void> {
@@ -807,8 +926,9 @@ export async function handleComponent(ctx: Ctx, i: ButtonInteraction | StringSel
       const p = ctx.ensurePlayer(i.guildId, i.channelId ?? '');
       p.textChannelId = i.channelId;
       await p.join(vc.id);
-      const pos = await p.add([makeEntry(track, i.user.id)]);
-      await i.followUp({ embeds: [infoEmbed(`${pos === 0 ? 'Starting' : `Added to the queue (#${pos})`}: ${trackLine(track)}`)] });
+      // a live station never ends by itself: picking one means "play it now"
+      const pos = track.info.isStream ? await tuneIn(p, track, i.user.id, true) : await p.add([makeEntry(track, i.user.id)]);
+      await i.followUp({ embeds: [infoEmbed(`${pos === 0 ? (track.info.isStream ? '📻 Tuned in' : 'Starting') : `Added to the queue (#${pos})`}: ${trackLine(track)}`)] });
     } catch (e) {
       await i.followUp({ embeds: [errorEmbed(errMsg(e))], flags: EPHEMERAL });
     }

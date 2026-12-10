@@ -541,7 +541,8 @@ export class GuildPlayer {
     this.sentVoiceKey = `${voice.sessionId}|${voice.token}|${voice.endpoint}|${voice.channelId}`;
     const body: UpdatePlayerBody = { voice, volume: this.volume, filters: this.filters, crossfade: this.crossfade, paused: this.paused };
     if (this.current) {
-      const pos = Math.floor(this.position());
+      // a live station cannot be resumed at a time: it simply tunes in again
+      const pos = this.current.track.info.isStream ? 0 : Math.floor(this.position());
       this.pendingStartPos = pos;
       this.posAt = Date.now();
       body.track = { encoded: this.current.track.encoded, userData: this.userData(this.current) };

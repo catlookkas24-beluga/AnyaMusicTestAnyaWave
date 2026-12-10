@@ -1,6 +1,6 @@
 import http from 'node:http';
 import { ActivityType, Client, Events, GatewayIntentBits, REST, Routes } from 'discord.js';
-import { commandData, controlRows, Ctx, handleCommand, handleComponent, nowPlayingEmbed } from './commands';
+import { commandData, controlRows, Ctx, handleAutocomplete, handleCommand, handleComponent, nowPlayingEmbed } from './commands';
 import { config } from './config';
 import { AnyaWaveNode, NodeEvent, PlayerUpdateMsg } from './node';
 import { GuildPlayer, PlayerHost } from './player';
@@ -143,6 +143,7 @@ client.on(Events.InteractionCreate, async (i) => {
   try {
     if (i.isChatInputCommand()) await handleCommand(ctx, i);
     else if (i.isButton() || i.isStringSelectMenu()) await handleComponent(ctx, i);
+    else if (i.isAutocomplete()) await handleAutocomplete(i).catch(() => undefined);
   } catch (e) {
     log(`interaction error: ${errMsg(e)}`);
     if (i.isRepliable()) {
