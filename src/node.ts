@@ -292,6 +292,23 @@ export class AnyaWaveNode extends EventEmitter {
     return this.json('GET', `/debug/sc?url=${encodeURIComponent(url)}&key=${encodeURIComponent(this.password)}`, undefined, 60000);
   }
 
+  // ---------------------------------------------------------------- antutu benchmark (AnyaWave /antutu/*)
+  antutuStart(opts: { maxRooms?: number; durationSecs?: number; force?: boolean }): Promise<Record<string, any>> {
+    return this.json('POST', '/antutu/start', opts, 20000);
+  }
+
+  antutuStatus(): Promise<Record<string, any>> {
+    return this.json('GET', '/antutu/status', undefined, 15000);
+  }
+
+  antutuStop(): Promise<Record<string, any>> {
+    return this.json('POST', '/antutu/stop', {}, 15000);
+  }
+
+  antutuReport(): Promise<Record<string, any>> {
+    return this.json('GET', '/antutu/report', undefined, 30000);
+  }
+
   /** Round trip of GET /health in ms */
   async ping(): Promise<number> {
     const t = Date.now();

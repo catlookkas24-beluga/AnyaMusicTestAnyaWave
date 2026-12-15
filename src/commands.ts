@@ -18,6 +18,7 @@ import { config, SOURCES, SourcePrefix } from './config';
 import type { AnyaWaveNode, Track } from './node';
 import { GuildPlayer, LoopMode, makeEntry } from './player';
 import { buildRadioIdentifier, CODECS, countryChoices, LANGUAGES, listChoices, TAGS } from './radio';
+import { antutuCommand, awCommand } from './antutu';
 import { errMsg, fmtDuration, fmtTime, mdLabel, parseTime, playUrlOf, progressBar, trackLine, trackLink, truncate } from './util';
 
 const PURPLE = 0x7c3aed;
@@ -184,6 +185,7 @@ export const commandData = [
     .addSubcommand((s) => radioFilters(s.setName('play').setDescription('Tune in to the most popular matching station'))
       .addBooleanOption((o) => o.setName('queue').setDescription('Add to the end of the queue instead of playing now')))
     .addSubcommand((s) => radioFilters(s.setName('search').setDescription('Search stations and pick one'))),
+  antutuCommand,
   new SlashCommandBuilder().setName('help').setDescription('What this test bot can do'),
 ];
 
@@ -874,6 +876,7 @@ const help: Handler = async (_ctx, i) => {
       { name: 'Queue', value: '`/queue` `/skip` `/previous` `/skipto` `/remove` `/clear` `/shuffle` `/loop` `/stop` `/leave`' },
       { name: 'Player', value: '`/nowplaying` (with buttons) `/pause` `/resume` `/seek` `/volume`' },
       { name: 'AnyaWave', value: '`/crossfade` (gapless + crossfade) `/filters` (presets, EQ, timescale, reverb, 8D, ...) `/node` (info, stats, ping, probe) `/hifi`' },
+      { name: 'Benchmark', value: 'Owner only: `/aw antutu` runs the AnyaWave Antutu test (up to 100,000 real rooms, 30 minutes) with a live card, `/aw status` `/aw stop` `/aw report`.' },
       { name: 'Tidal', value: 'Tidal links need AW_TIDAL_CLIENT_ID and AW_TIDAL_CLIENT_SECRET on the AnyaWave server.' },
     );
   await i.reply({ embeds: [e], flags: EPHEMERAL });
@@ -881,7 +884,7 @@ const help: Handler = async (_ctx, i) => {
 
 const handlers: Record<string, Handler> = {
   play, search, nowplaying, pause, resume, skip, previous, stop, leave, queue, seek, volume, loop, shuffle,
-  remove, skipto, clear, crossfade, filters: filtersCmd, node: nodeCmd, hifi: hifiCmd, radio, help,
+  remove, skipto, clear, crossfade, filters: filtersCmd, node: nodeCmd, hifi: hifiCmd, radio, aw: awCommand, help,
 };
 
 export async function handleCommand(ctx: Ctx, i: ChatInputCommandInteraction): Promise<void> {
